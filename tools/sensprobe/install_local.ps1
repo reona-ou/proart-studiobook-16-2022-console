@@ -1,6 +1,6 @@
 $ErrorActionPreference = 'Stop'
 $repoRoot = Split-Path -Parent (Split-Path -Parent $PSScriptRoot)
-$msi = Join-Path $repoRoot 'dist\ProArtConsole-1.1.0.msi'
+$msi = if ($args[0]) { $args[0] } else { Join-Path $repoRoot 'dist\ProArtConsole-1.1.1.msi' }
 $exe = "$env:LOCALAPPDATA\ProArtConsole\ProArtConsole.exe"
 
 "安装前 DisplayVersion = " + ((Get-ItemProperty "HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\*" -ErrorAction SilentlyContinue |
