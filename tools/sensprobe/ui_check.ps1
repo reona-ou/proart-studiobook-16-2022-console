@@ -1,7 +1,7 @@
 ﻿$ErrorActionPreference = 'Stop'
 $repoRoot = Split-Path -Parent (Split-Path -Parent $PSScriptRoot)
 $inst = Join-Path $env:LOCALAPPDATA 'ProArtConsole\ProArtConsole.exe'
-$dev  = Join-Path $repoRoot 'app\bin\Release\net10.0-windows10.0.19041.0\win-x64\ProArtConsole.exe'
+$dev  = Join-Path $repoRoot 'app\bin\Release\net10.0-windows\win-x64\ProArtConsole.exe'
 $prefix = $args[0]
 $timed = $args | Where-Object { $_ -match '^\d+$' } | Select-Object -First 1
 
@@ -22,6 +22,10 @@ Add-Type -Namespace Win32 -Name U -MemberDefinition @'
 [DllImport("user32.dll")] public static extern bool SetProcessDpiAwarenessContext(IntPtr ctx);
 [DllImport("user32.dll")] public static extern bool IsIconic(IntPtr h);
 [DllImport("user32.dll")] public static extern bool ShowWindowAsync(IntPtr h, int n);
+public delegate bool EnumProc(IntPtr h, IntPtr lp);
+[DllImport("user32.dll")] public static extern bool EnumWindows(EnumProc p, IntPtr lp);
+[DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr h, out uint pid);
+[DllImport("user32.dll", CharSet=CharSet.Unicode)] public static extern int GetWindowTextW(IntPtr h, System.Text.StringBuilder s, int n);
 [StructLayout(LayoutKind.Sequential)] public struct RECT { public int Left, Top, Right, Bottom; }
 '@
 
@@ -68,8 +72,17 @@ try {
     $h = [IntPtr]::Zero
     for ($i = 0; $i -lt 40 -and $h -eq [IntPtr]::Zero; $i++) {
         Start-Sleep -Milliseconds 500
-        $devProc.Refresh()
-        $h = $devProc.MainWindowHandle
+        $found = [IntPtr]::Zero
+        [Win32.U]::EnumWindows({ param($w, $lp)
+            $pidOut = 0; [Win32.U]::GetWindowThreadProcessId($w, [ref]$pidOut) | Out-Null
+            if ($pidOut -eq $devProc.Id -and [Win32.U]::IsWindowVisible($w)) {
+                $sb = New-Object System.Text.StringBuilder 256
+                [Win32.U]::GetWindowTextW($w, $sb, 256) | Out-Null
+                if ($sb.ToString() -like 'ProArt*') { $script:__mainHwnd = $w; return $false }
+            }
+            return $true
+        }, [IntPtr]::Zero) | Out-Null
+        if ($script:__mainHwnd) { $h = $script:__mainHwnd; $script:__mainHwnd = $null }
     }
     if ($h -eq [IntPtr]::Zero) { "拿不到主窗口句柄"; exit 3 }
     "hwnd = $h"

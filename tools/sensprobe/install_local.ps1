@@ -1,6 +1,6 @@
 $ErrorActionPreference = 'Stop'
 $repoRoot = Split-Path -Parent (Split-Path -Parent $PSScriptRoot)
-$msi = if ($args[0]) { $args[0] } else { Join-Path $repoRoot 'dist\ProArtConsole-1.1.1.msi' }
+$setup = if ($args[0]) { $args[0] } else { Join-Path $repoRoot 'dist\ProArtConsole-1.3.0-Setup.exe' }
 $exe = "$env:LOCALAPPDATA\ProArtConsole\ProArtConsole.exe"
 
 "安装前 DisplayVersion = " + ((Get-ItemProperty "HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\*" -ErrorAction SilentlyContinue |
@@ -9,8 +9,8 @@ $exe = "$env:LOCALAPPDATA\ProArtConsole\ProArtConsole.exe"
 $run = Get-Process ProArtConsole -ErrorAction SilentlyContinue
 if ($run) { "停止运行中的实例 PID=" + ($run.Id -join ','); $run | Stop-Process -Force; Start-Sleep -Seconds 2 }
 
-$p = Start-Process msiexec.exe -ArgumentList '/i', $msi, '/qn', '/norestart' -PassThru -Wait
-"msiexec 退出码 = " + $p.ExitCode
+$p = Start-Process $setup -ArgumentList '/S' -PassThru -Wait
+"安装器退出码 = " + $p.ExitCode
 if ($p.ExitCode -ne 0) { exit $p.ExitCode }
 
 "安装后 DisplayVersion = " + ((Get-ItemProperty "HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\*" -ErrorAction SilentlyContinue |

@@ -2,7 +2,7 @@
 
 一个风扇档位控制台：按 CPU / GPU 温度自动在 安静 / 高效 / 全速 三档之间切换，阈值全部可拖拽自定义。
 
-免管理员、无驱动、无第三方运行时依赖（.NET 10 + Windows App SDK 自包含分发）。
+免管理员、无驱动、极简轻量化（WinForms + Material 3 风格，应用主体约 0.26 MB，安装器内置 .NET 10 Desktop Runtime 离线包，缺失时自动一并安装）。
 
 ![界面](docs/ui.png)
 
@@ -57,9 +57,9 @@
 
 也就是说 CPU 封装功率只剩 Ring0 读 MSR（RAPL）一条路，与本项目"免管理员、无驱动"的前提冲突，所以这一项干脆不做，读数区给占用率。
 
-## 构建
+## 构建与打包
 
-需要 .NET 10 SDK。
+需要 .NET 10 SDK（若重新打包安装器，还需 MSVC Build Tools）。
 
 ```
 cd app
@@ -67,27 +67,23 @@ dotnet build -c Release
 dotnet publish -c Release -o publish
 ```
 
-`app/ProArtConsole.csproj` 里的 `AddXamlResourcesToPublish` 目标不能删：`dotnet publish` 不会把 WinUI 的 MRT 资源索引 `ProArtConsole.pri` 放进发布清单，缺它会在 `Application.LoadComponent` 抛 `XamlParseException`，表现为启动几秒后 `Microsoft.UI.Xaml.dll` 报 `0xc000027b` 闪退。
+发布产物仅包含 6 个文件（约 0.26 MB），依赖系统上的 `.NET 10 Desktop Runtime`。
 
-## 打包成 MSI
+## 生成离线安装器
 
-用 WiX v3.14 的 `candle` / `light`（v7 需要 OSMF EULA 同意，这里没走）。
+运行打包脚本生成单文件离线安装器 `dist/ProArtConsole-1.3.0-Setup.exe`（内置微软官方签名的 `windowsdesktop-runtime-10.0.14-win-x64.exe` 与应用主体压缩包）：
 
 ```
-dotnet publish -c Release -o installer/payload
-# 裁掉多余语言目录（只留 Assets / Microsoft.UI.Xaml / en-us / zh-CN）
-python installer/gen_wix3.py
-candle installer/product.wxs -arch x64 -out installer/product.wixobj
-light installer/product.wixobj -out ProArtConsole.msi
+pwsh -NoProfile -File installer/build_setup.ps1
 ```
 
-每用户安装到 `%LOCALAPPDATA%\ProArtConsole`。两个必须过的校验：**ICE38**（装在用户配置文件里的组件，KeyPath 必须是 HKCU 注册表项而不是文件）、**ICE64**（这些目录要在 RemoveFile 表里有记录，否则卸载后残留）。
+每用户安装到 `%LOCALAPPDATA%\ProArtConsole`：安装前检测本机是否已有 `.NET 10 Desktop Runtime x64`，缺失时自动拉起微软官方离线安装包静默/半静默补齐，随后清理旧版残留并完成安装与卸载项注册（支持 `/S` 静默安装与 `--uninstall` 卸载）。
 
 ## 目录
 
 ```
-app/        WinUI 3 控制台（主程序）
-installer/  gen_wix3.py：WiX v3 的 wxs 生成器
+app/        WinForms + Material 3 控制台（主程序）
+installer/  setup.cpp / setup.rc / build_setup.ps1：原生离线安装器与打包脚本；gen_wix3.py（历史 WinUI MSI 生成器）
 tools/
   ecprobe/      ATKACPI 只读扫描器，用来确认 EC 到底应答哪些设备 ID
   sensprobe/    传感器来源探针：NVML 能读到什么、EC 有没有功率通道、WinIO 的 253 个导出能不能免权限调用
