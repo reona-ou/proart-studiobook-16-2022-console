@@ -23,26 +23,34 @@ public sealed partial class MainWindow : Window
 
     static readonly SolidColorBrush ChipQuiet = new(Palette.Quiet), ChipBalanced = new(Palette.Balanced),
         ChipTurbo = new(Palette.Turbo), ChipNone = new(Palette.Neutral);
-    static readonly SolidColorBrush GearQuietOn = new(Palette.Soft(Palette.Quiet, 200)),
-        GearBalancedOn = new(Palette.Soft(Palette.Balanced, 200)), GearTurboOn = new(Palette.Soft(Palette.Turbo, 200));
+    static readonly SolidColorBrush GearQuietOn = new(Palette.Soft(Palette.Quiet, 215)),
+        GearBalancedOn = new(Palette.Soft(Palette.Balanced, 215)), GearTurboOn = new(Palette.Soft(Palette.Turbo, 215));
+    static readonly SolidColorBrush WhiteBrush = new(Color.FromArgb(255, 255, 255, 255));
+    static readonly SolidColorBrush DotOk = new(Color.FromArgb(255, 78, 154, 111));
+    static readonly SolidColorBrush DotWarn = new(Color.FromArgb(255, 200, 138, 46));
+    static readonly SolidColorBrush ForcedBg = new(Palette.Soft(Palette.Turbo, 44));
+    static readonly SolidColorBrush ForcedFg = new(Palette.Turbo);
     static SolidColorBrush ChipBrush(int? m) => m switch { 1 => ChipQuiet, 2 => ChipBalanced, 3 => ChipTurbo, _ => ChipNone };
     static SolidColorBrush GearBrush(int? m) => m switch { 1 => GearQuietOn, 2 => GearBalancedOn, 3 => GearTurboOn, _ => null };
 
     IntPtr _trayWnd = IntPtr.Zero;
     IntPtr _hIcon = IntPtr.Zero;
     WndProcDelegate _wndProcKeepAlive;
+    uint _wmTaskbarCreated;
+    bool _trayAdded;
     string _trayError;
 
-
-
-    public MainWindow()
+    public MainWindow(bool startInTray = false)
     {
         Hardware.Probe();
         InitializeComponent();
+        SetupBackdropAndTitleBar();
         SetWindowIcon();
         SizeAndPlaceWindow();
         ApplyGpuPresence();
         ShowHardware();
+        RootGrid.SizeChanged += (_, e) => UpdateResponsiveLayout(e.NewSize.Width, MainScroll.ActualHeight);
+        MainScroll.SizeChanged += (_, e) => UpdateResponsiveLayout(RootGrid.ActualWidth, e.NewSize.Height);
 
         _syncing = true;
         DwellBox.Value = Config.MinDwellSec;
@@ -51,7 +59,7 @@ public sealed partial class MainWindow : Window
         TimedBox.Value = Config.TimedTurboSec;
         GpuEngageBox.Value = Config.GpuEngageC;
         _syncing = false;
-        _dirty = false;
+        SetDirty(false);
         SyncSwitches();
         InitTray();
 
@@ -80,6 +88,11 @@ public sealed partial class MainWindow : Window
             AppWindow.Hide();
         };
 
+        if (startInTray)
+        {
+            try { AppWindow.Hide(); } catch { }
+        }
+
         Poll();
 
         var ca = Environment.GetCommandLineArgs();
@@ -88,6 +101,255 @@ public sealed partial class MainWindow : Window
         {
             _engine.StartTimed(Math.Clamp(sec, 10, 900));
             StatusText.Text = _engine.Status;
+        }
+    }
+
+    void SetupBackdropAndTitleBar()
+    {
+        try
+        {
+            if (Microsoft.UI.Composition.SystemBackdrops.MicaController.IsSupported())
+                SystemBackdrop = new MicaBackdrop();
+        }
+        catch { }
+        try
+        {
+            ExtendsContentIntoTitleBar = true;
+            SetTitleBar(AppTitleBar);
+        }
+        catch { }
+        try
+        {
+            if (AppWindow.Presenter is Microsoft.UI.Windowing.OverlappedPresenter op)
+            {
+                op.PreferredMinimumWidth = 540;
+                op.PreferredMinimumHeight = 520;
+            }
+        }
+        catch { }
+    }
+
+    int _layoutBucket = -1;
+    bool _lastFillHeight;
+
+    // 响应式断点：窄屏(<640)、中窄屏(640~999)、常规宽屏(1000~1559)、超宽屏/最大化(>=1560)
+    // 窗口高足够时让温度区间与下方卡片按实际视口宽高铺满，不留空洞也不强行居中小框
+    void UpdateResponsiveLayout(double w, double scrollH)
+    {
+        if (w < 100) return;
+        int bucket = w < 640 ? 0 : w < 1000 ? 1 : w < 1560 ? 2 : 3;
+        bool fillHeight = w >= 1560 ? scrollH >= 780 : (w >= 1000 && scrollH >= 900);
+
+        Thickness scrollPad = bucket == 0 ? new Thickness(10, 4, 10, 8)
+            : bucket == 3 ? new Thickness(24, 8, 24, 14)
+            : new Thickness(18, 4, 18, 10);
+
+        if (fillHeight)
+        {
+            double targetH = Math.Max(660, scrollH - scrollPad.Top - scrollPad.Bottom - 2);
+            if (Math.Abs(MainContent.Height - targetH) > 1) MainContent.Height = targetH;
+        }
+        else if (!double.IsNaN(MainContent.Height))
+        {
+            MainContent.Height = double.NaN;
+        }
+
+        if (bucket == _layoutBucket && fillHeight == _lastFillHeight) return;
+        _layoutBucket = bucket;
+        _lastFillHeight = fillHeight;
+
+        bool narrow = bucket == 0;
+        bool stackedHero = bucket <= 1;     // <1000：一键切档下移到第二行，避免与风扇转速互相挤压
+        bool stackedLower = bucket <= 1;    // <1000：策略卡与临时全速/本机配置改为上下堆叠
+        bool twoColSubRight = bucket == 1;  // 640~999：下方的临时全速与本机配置并排
+        bool threeColLower = bucket == 3;   // >=1560：底部三栏（策略 | 临时全速 | 本机配置）
+
+        MainScroll.Padding = scrollPad;
+        FooterBorder.Padding = new Thickness(scrollPad.Left, 6, scrollPad.Right, 6);
+
+        if (fillHeight)
+        {
+            BandOuterRow.Height = new GridLength(1.15, GridUnitType.Star);
+            LowerOuterRow.Height = threeColLower ? new GridLength(0.85, GridUnitType.Star) : GridLength.Auto;
+        }
+        else
+        {
+            BandOuterRow.Height = GridLength.Auto;
+            LowerOuterRow.Height = GridLength.Auto;
+        }
+
+        // 1) Hero 卡片：极窄屏(<640) 2×2 指标，其他 4 列一排
+        if (narrow)
+        {
+            TelCol2.Width = new GridLength(0);
+            TelCol3.Width = new GridLength(0);
+            Grid.SetRow(FanReadout, 1); Grid.SetColumn(FanReadout, 0);
+            Grid.SetRow(ModeReadout, 1); Grid.SetColumn(ModeReadout, 1);
+        }
+        else
+        {
+            TelCol2.Width = new GridLength(1.2, GridUnitType.Star);
+            TelCol3.Width = new GridLength(0.9, GridUnitType.Star);
+            Grid.SetRow(FanReadout, 0); Grid.SetColumn(FanReadout, 2);
+            Grid.SetRow(ModeReadout, 0); Grid.SetColumn(ModeReadout, 3);
+        }
+
+        if (stackedHero)
+        {
+            HeroDividerCol.Width = new GridLength(0);
+            HeroActionCol.Width = new GridLength(0);
+            HeroDividerV.Visibility = Visibility.Collapsed;
+            HeroDividerH.Visibility = Visibility.Visible;
+            Grid.SetRow(QuickGearPanel, 2); Grid.SetColumn(QuickGearPanel, 0); Grid.SetColumnSpan(QuickGearPanel, 3);
+            QuickGearPanel.HorizontalAlignment = HorizontalAlignment.Stretch;
+        }
+        else
+        {
+            HeroDividerCol.Width = GridLength.Auto;
+            HeroActionCol.Width = GridLength.Auto;
+            HeroDividerV.Visibility = Visibility.Visible;
+            HeroDividerH.Visibility = Visibility.Collapsed;
+            Grid.SetRow(QuickGearPanel, 0); Grid.SetColumn(QuickGearPanel, 2); Grid.SetColumnSpan(QuickGearPanel, 1);
+            QuickGearPanel.HorizontalAlignment = HorizontalAlignment.Right;
+        }
+
+        // 2) 温度区间标题与图例：>=1000 同行右对齐；<1000 换行左对齐完整显示
+        if (stackedHero)
+        {
+            Grid.SetColumnSpan(CpuBandTitle, 2);
+            Grid.SetRow(LegendCpu, 1); Grid.SetColumn(LegendCpu, 0); Grid.SetColumnSpan(LegendCpu, 2);
+            LegendCpu.HorizontalAlignment = HorizontalAlignment.Left;
+
+            Grid.SetColumnSpan(GpuBandTitle, 2);
+            Grid.SetRow(LegendGpu, 1); Grid.SetColumn(LegendGpu, 0); Grid.SetColumnSpan(LegendGpu, 2);
+            LegendGpu.HorizontalAlignment = HorizontalAlignment.Left;
+            GpuBandTitle.Orientation = narrow ? Orientation.Vertical : Orientation.Horizontal;
+            GpuBandTitle.Spacing = narrow ? 2 : 8;
+        }
+        else
+        {
+            Grid.SetColumnSpan(CpuBandTitle, 1);
+            Grid.SetRow(LegendCpu, 0); Grid.SetColumn(LegendCpu, 1); Grid.SetColumnSpan(LegendCpu, 1);
+            LegendCpu.HorizontalAlignment = HorizontalAlignment.Right;
+
+            Grid.SetColumnSpan(GpuBandTitle, 1);
+            Grid.SetRow(LegendGpu, 0); Grid.SetColumn(LegendGpu, 1); Grid.SetColumnSpan(LegendGpu, 1);
+            LegendGpu.HorizontalAlignment = HorizontalAlignment.Right;
+            GpuBandTitle.Orientation = Orientation.Horizontal;
+            GpuBandTitle.Spacing = 8;
+        }
+
+        // 3) 下方主区域：>=1560 三栏（策略 | 临时全速 | 本机配置）；1000~1559 双栏；640~999 策略整行 + 下方左右；<640 全单栏
+        if (threeColLower)
+        {
+            // 把 HardwareCard 移到 LowerGrid 第 3 列（从 RightColumn 挪出）
+            if (HardwareCard.Parent == RightColumn)
+            {
+                RightColumn.Children.Remove(HardwareCard);
+                LowerGrid.Children.Add(HardwareCard);
+            }
+            LowerCol0.Width = new GridLength(1.5, GridUnitType.Star);
+            LowerCol1.Width = new GridLength(1.0, GridUnitType.Star);
+            LowerCol2.Width = new GridLength(1.25, GridUnitType.Star);
+            Grid.SetRow(StrategyCard, 0); Grid.SetColumn(StrategyCard, 0); Grid.SetColumnSpan(StrategyCard, 1);
+            Grid.SetRow(RightColumn, 0); Grid.SetColumn(RightColumn, 1); Grid.SetColumnSpan(RightColumn, 1);
+            Grid.SetRow(HardwareCard, 0); Grid.SetColumn(HardwareCard, 2); Grid.SetColumnSpan(HardwareCard, 1);
+
+            RightCol1.Width = new GridLength(0);
+            RightRow0.Height = new GridLength(1, GridUnitType.Star);
+            RightRow1.Height = new GridLength(0);
+            Grid.SetRow(TimedCard, 0); Grid.SetColumn(TimedCard, 0); Grid.SetColumnSpan(TimedCard, 2);
+            TimedHintText.Visibility = Visibility.Visible;
+        }
+        else
+        {
+            // 确保 HardwareCard 回到 RightColumn
+            if (HardwareCard.Parent == LowerGrid)
+            {
+                LowerGrid.Children.Remove(HardwareCard);
+                RightColumn.Children.Add(HardwareCard);
+            }
+            LowerCol0.Width = new GridLength(1.45, GridUnitType.Star);
+            LowerCol2.Width = new GridLength(0);
+            RightRow0.Height = GridLength.Auto;
+            RightRow1.Height = GridLength.Auto;
+            TimedHintText.Visibility = Visibility.Collapsed;
+
+            if (stackedLower)
+            {
+                LowerCol1.Width = new GridLength(0);
+                Grid.SetRow(StrategyCard, 0); Grid.SetColumn(StrategyCard, 0); Grid.SetColumnSpan(StrategyCard, 2);
+                Grid.SetRow(RightColumn, 1); Grid.SetColumn(RightColumn, 0); Grid.SetColumnSpan(RightColumn, 2);
+            }
+            else
+            {
+                LowerCol1.Width = new GridLength(1, GridUnitType.Star);
+                Grid.SetRow(StrategyCard, 0); Grid.SetColumn(StrategyCard, 0); Grid.SetColumnSpan(StrategyCard, 1);
+                Grid.SetRow(RightColumn, 0); Grid.SetColumn(RightColumn, 1); Grid.SetColumnSpan(RightColumn, 1);
+            }
+
+            if (twoColSubRight)
+            {
+                RightCol1.Width = new GridLength(1, GridUnitType.Star);
+                Grid.SetRow(TimedCard, 0); Grid.SetColumn(TimedCard, 0); Grid.SetColumnSpan(TimedCard, 1);
+                Grid.SetRow(HardwareCard, 0); Grid.SetColumn(HardwareCard, 1); Grid.SetColumnSpan(HardwareCard, 1);
+            }
+            else
+            {
+                RightCol1.Width = new GridLength(0);
+                Grid.SetRow(TimedCard, 0); Grid.SetColumn(TimedCard, 0); Grid.SetColumnSpan(TimedCard, 2);
+                Grid.SetRow(HardwareCard, 1); Grid.SetColumn(HardwareCard, 0); Grid.SetColumnSpan(HardwareCard, 2);
+            }
+        }
+
+        // 4) 策略开关与数值格：极窄屏(<640) 改为单列开关 + 2×2 数值格
+        if (narrow)
+        {
+            SwitchCol1.Width = new GridLength(0);
+            Grid.SetRow(AutoSwitchRow, 0); Grid.SetColumn(AutoSwitchRow, 0);
+            Grid.SetRow(TurboSwitchRow, 1); Grid.SetColumn(TurboSwitchRow, 0);
+            Grid.SetRow(GpuSwitchRow, 2); Grid.SetColumn(GpuSwitchRow, 0);
+            Grid.SetRow(AcSwitchRow, 3); Grid.SetColumn(AcSwitchRow, 0);
+            Grid.SetRow(BootSwitchRow, 4); Grid.SetColumn(BootSwitchRow, 0); Grid.SetColumnSpan(BootSwitchRow, 1);
+            BootHintText.Visibility = Visibility.Collapsed;
+
+            ParamCol2.Width = new GridLength(0);
+            ParamCol3.Width = new GridLength(0);
+            Grid.SetRow(ConfirmDownBox, 1); Grid.SetColumn(ConfirmDownBox, 0);
+            Grid.SetRow(DwellBox, 1); Grid.SetColumn(DwellBox, 1);
+        }
+        else
+        {
+            SwitchCol1.Width = new GridLength(1, GridUnitType.Star);
+            Grid.SetRow(AutoSwitchRow, 0); Grid.SetColumn(AutoSwitchRow, 0);
+            Grid.SetRow(TurboSwitchRow, 0); Grid.SetColumn(TurboSwitchRow, 1);
+            Grid.SetRow(GpuSwitchRow, 1); Grid.SetColumn(GpuSwitchRow, 0);
+            Grid.SetRow(AcSwitchRow, 1); Grid.SetColumn(AcSwitchRow, 1);
+            Grid.SetRow(BootSwitchRow, 2); Grid.SetColumn(BootSwitchRow, 0); Grid.SetColumnSpan(BootSwitchRow, 2);
+            BootHintText.Visibility = Visibility.Visible;
+
+            ParamCol2.Width = new GridLength(1, GridUnitType.Star);
+            ParamCol3.Width = new GridLength(1, GridUnitType.Star);
+            Grid.SetRow(ConfirmDownBox, 0); Grid.SetColumn(ConfirmDownBox, 2);
+            Grid.SetRow(DwellBox, 0); Grid.SetColumn(DwellBox, 3);
+        }
+
+        // 5) 底部状态栏：极窄屏两行显示，避免电源/托盘文本把状态截没
+        if (narrow)
+        {
+            FooterBattCol.Width = new GridLength(0);
+            Grid.SetColumnSpan(StatusText, 3);
+            Grid.SetRow(BatteryText, 1); Grid.SetColumn(BatteryText, 0); Grid.SetColumnSpan(BatteryText, 3);
+            BatteryText.HorizontalAlignment = HorizontalAlignment.Left;
+            Grid.SetRow(ExitBtn, 1); Grid.SetColumn(ExitBtn, 3);
+        }
+        else
+        {
+            FooterBattCol.Width = GridLength.Auto;
+            Grid.SetColumnSpan(StatusText, 1);
+            Grid.SetRow(BatteryText, 0); Grid.SetColumn(BatteryText, 2); Grid.SetColumnSpan(BatteryText, 1);
+            BatteryText.HorizontalAlignment = HorizontalAlignment.Right;
+            Grid.SetRow(ExitBtn, 0); Grid.SetColumn(ExitBtn, 3);
         }
     }
 
@@ -108,16 +370,50 @@ public sealed partial class MainWindow : Window
         if (Hardware.HasDgpu) return;
         GpuReadout.Visibility = Visibility.Collapsed;
         GpuBandCard.Visibility = Visibility.Collapsed;
-        GpuSwitch.Visibility = Visibility.Collapsed;
+        GpuBandDivider.Visibility = Visibility.Collapsed;
+        BandGpu.Visibility = Visibility.Collapsed;
+        GpuDividerRow.Height = new GridLength(0);
+        GpuHeaderRow.Height = new GridLength(0);
+        GpuCanvasRow.Height = new GridLength(0);
+        GpuSwitchRow.Visibility = Visibility.Collapsed;
         GpuEngageBox.Visibility = Visibility.Collapsed;
+        GpuEngageCol.Width = new GridLength(0);
         FanLabel.Text = "风扇转速（CPU）";
     }
 
     void ShowHardware()
     {
-        HardwareText.Text = string.Join("\n", Hardware.Items().Select(i => i.label + "：" + i.value));
-        SourceText.Text = "读数来源：CPU 温度与占用 = 性能计数器，风扇转速 = ATKACPI EC"
+        HardwareGrid.Children.Clear();
+        HardwareGrid.RowDefinitions.Clear();
+        int row = 0;
+        foreach (var (label, value) in Hardware.Items())
+        {
+            HardwareGrid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+            var k = new TextBlock
+            {
+                Text = label,
+                FontSize = 12,
+                Foreground = (Brush)Application.Current.Resources["TextFillColorSecondaryBrush"]
+            };
+            var v = new TextBlock
+            {
+                Text = value,
+                FontSize = 12,
+                TextWrapping = TextWrapping.Wrap
+            };
+            ToolTipService.SetToolTip(v, value);
+            Grid.SetRow(k, row);
+            Grid.SetColumn(k, 0);
+            Grid.SetRow(v, row);
+            Grid.SetColumn(v, 1);
+            HardwareGrid.Children.Add(k);
+            HardwareGrid.Children.Add(v);
+            row++;
+        }
+
+        string sourceTip = "读数来源：CPU 温度与占用 = 性能计数器，风扇转速 = ATKACPI EC"
             + (Hardware.HasDgpu ? "，GPU 温度与功耗 = NVML。" : "。");
+        ToolTipService.SetToolTip(StatusText, sourceTip);
     }
 
     bool _polling;
@@ -149,22 +445,27 @@ public sealed partial class MainWindow : Window
             ModeText.Text = mode.HasValue ? Ec.ModeName(mode) : "接口占用";
             ModeChip.Background = ChipBrush(mode);
             Brush active = GearBrush(mode);
-            GearQuiet.Background = mode == 1 ? active : null;
-            GearBalanced.Background = mode == 2 ? active : null;
-            GearTurbo.Background = mode == 3 ? active : null;
+            if (mode == 1) { GearQuiet.Background = active; GearQuiet.Foreground = WhiteBrush; }
+            else { GearQuiet.ClearValue(Control.BackgroundProperty); GearQuiet.ClearValue(Control.ForegroundProperty); }
+            if (mode == 2) { GearBalanced.Background = active; GearBalanced.Foreground = WhiteBrush; }
+            else { GearBalanced.ClearValue(Control.BackgroundProperty); GearBalanced.ClearValue(Control.ForegroundProperty); }
+            if (mode == 3) { GearTurbo.Background = active; GearTurbo.Foreground = WhiteBrush; }
+            else { GearTurbo.ClearValue(Control.BackgroundProperty); GearTurbo.ClearValue(Control.ForegroundProperty); }
 
             var gpuGear = Engine.GpuGear(gpu, mode, gpuAsleep);
-            string gpuState = !Hardware.HasDgpu ? "未检测到独显，GPU 项已隐藏"
+            string gpuState = !Hardware.HasDgpu ? "未检测到独显"
                 : gpuAsleep ? "独显休眠"
-                : gpuGear.HasValue ? "GPU 判断中（≥" + Config.GpuEngageC + "°）"
+                : gpuGear.HasValue ? "GPU 参与判断（≥" + Config.GpuEngageC + "°）"
                                    : "GPU 未参与（<" + Config.GpuEngageC + "°）";
+            StatusDot.Fill = mode.HasValue && _trayError is null ? DotOk : DotWarn;
             StatusText.Text = _engine.Status
-                + (_dirty ? "｜有未保存改动" : "")
-                + (mode.HasValue ? "｜EC 就绪" : "｜EC 被占用，稍后自动重试")
-                + "｜" + gpuState
-                + (_trayError is null ? "" : "｜托盘失败：" + _trayError);
-            BatteryText.Text = snap.batt + (_trayError is null ? (_promoted ? "｜托盘图标已常驻" : "｜托盘图标在溢出浮窗(^)里，关窗不退出") : "｜托盘不可用");
-            CountdownText.Text = _engine.Forced ? "临时全速剩余 " + _engine.ForcedLeftSec + " 秒" : "未启用";
+                + (mode.HasValue ? " · EC 就绪" : " · EC 被占用，稍后自动重试")
+                + " · " + gpuState
+                + (_trayError is null ? "" : " · 托盘失败：" + _trayError);
+            BatteryText.Text = snap.batt + (_trayError is null ? (_promoted ? " · 托盘常驻" : " · 托盘在溢出区，关窗不退出") : " · 托盘不可用");
+            CountdownText.Text = _engine.Forced ? "剩余 " + _engine.ForcedLeftSec + " 秒" : "未启用";
+            CountdownBadge.Background = _engine.Forced ? ForcedBg : (Brush)Application.Current.Resources["SubtleFillColorSecondaryBrush"];
+            CountdownText.Foreground = _engine.Forced ? ForcedFg : (Brush)Application.Current.Resources["TextFillColorPrimaryBrush"];
 
             _cpuBand.SetMarker(cpu, "CPU");
             _gpuBand?.SetMarker(gpuAsleep ? null : gpu, "GPU");
@@ -275,7 +576,7 @@ public sealed partial class MainWindow : Window
         Config.ConfirmUpSec = 3; Config.ConfirmDownSec = 15;
         SyncSwitches();
         RefreshNumericBoxes();
-        _dirty = true;
+        SetDirty(true);
         _cpuBand.Rebuild();
         _gpuBand?.Rebuild();
         StatusText.Text = "已填入默认值，点“保存设定”写入配置";
@@ -283,7 +584,15 @@ public sealed partial class MainWindow : Window
 
     bool _dirty;
 
-    void MarkDirty() => _dirty = true;
+    void SetDirty(bool dirty)
+    {
+        _dirty = dirty;
+        if (DirtyHint is not null) DirtyHint.Visibility = dirty ? Visibility.Visible : Visibility.Collapsed;
+        if (TitleDirtyBadge is not null) TitleDirtyBadge.Visibility = dirty ? Visibility.Visible : Visibility.Collapsed;
+        if (DiscardBtn is not null) DiscardBtn.IsEnabled = dirty;
+    }
+
+    void MarkDirty() => SetDirty(true);
 
     void RefreshNumericBoxes()
     {
@@ -299,14 +608,14 @@ public sealed partial class MainWindow : Window
     void Save_Click(object sender, RoutedEventArgs e)
     {
         Config.Save();
-        _dirty = false;
+        SetDirty(false);
         StatusText.Text = "设定已保存";
     }
 
     void Discard_Click(object sender, RoutedEventArgs e)
     {
         Config.Load();
-        _dirty = false;
+        SetDirty(false);
         SyncSwitches();
         RefreshNumericBoxes();
         _cpuBand.Rebuild();
@@ -318,8 +627,13 @@ public sealed partial class MainWindow : Window
 
     public void ShowWindow()
     {
+        IntPtr hwnd = WinRT.Interop.WindowNative.GetWindowHandle(this);
         AppWindow.Show();
+        ShowWindowAsync(hwnd, 9 /*SW_RESTORE*/);
         Activate();
+        SetForegroundWindow(hwnd);
+        _cpuBand.Rebuild();
+        _gpuBand?.Rebuild();
     }
 
     void ExitAppNow()
@@ -338,7 +652,10 @@ public sealed partial class MainWindow : Window
         {
             var s = AppWindow.Size;
             var q = AppWindow.Position;
-            Config.WinW = s.Width; Config.WinH = s.Height; Config.WinX = q.X; Config.WinY = q.Y;
+            if (s.Width > 500 && s.Height > 400)
+            {
+                Config.WinW = s.Width; Config.WinH = s.Height; Config.WinX = q.X; Config.WinY = q.Y;
+            }
         }
         catch { }
     }
@@ -370,24 +687,21 @@ public sealed partial class MainWindow : Window
         }
         catch { }
 
-        // 带 PerMonitorV2 清单后 AppWindow 用物理像素，直接按工作区算，不再除 scale
-        double wDip = workW, hDip = workH;
-        double xDip = workL, yDip = workT;
-
         int w, h, x, y;
         if (Config.WinW > 500 && Config.WinH > 400)
         {
-            w = (int)Math.Min(Config.WinW, wDip - 30);
-            h = (int)Math.Min(Config.WinH, hDip - 30);
-            x = (int)Math.Clamp(Config.WinX, xDip, xDip + Math.Max(0, wDip - w));
-            y = (int)Math.Clamp(Config.WinY, yDip, yDip + Math.Max(0, hDip - h));
+            w = Math.Min(Config.WinW, workW - 24);
+            h = Math.Min(Config.WinH, workH - 24);
+            x = Math.Clamp(Config.WinX, workL, workL + Math.Max(0, workW - w));
+            y = Math.Clamp(Config.WinY, workT, workT + Math.Max(0, workH - h));
         }
         else
         {
-            w = (int)Math.Clamp(wDip * 0.62, 1280, 2100);
-            h = (int)Math.Clamp(hDip * 0.88, 900, 1520);
-            x = (int)(xDip + (wDip - w) / 2);
-            y = (int)(yDip + (hDip - h) / 2);
+            // 按 1240×890 DIP 换算为物理像素，常规窗口完整展示且不留多余滚动条
+            w = Math.Min((int)Math.Round(1240 * scale), workW - 36);
+            h = Math.Min((int)Math.Round(890 * scale), workH - 36);
+            x = workL + (workW - w) / 2;
+            y = workT + (workH - h) / 2;
         }
         try { AppWindow.MoveAndResize(new Windows.Graphics.RectInt32(x, y, w, h)); } catch { }
     }
@@ -452,19 +766,44 @@ public sealed partial class MainWindow : Window
                 0x80000000 /*WS_POPUP*/, 0, 0, 0, 0, IntPtr.Zero, IntPtr.Zero, hInst, IntPtr.Zero);
             if (_trayWnd == IntPtr.Zero) throw new Exception("创建托盘宿主窗口失败 err=" + Marshal.GetLastWin32Error());
 
-            var n = BuildNid(_hIcon, "ProArt Studiobook 16 性能控制台");
-            if (!Shell_NotifyIconW(0 /*NIM_ADD*/, ref n)) throw new Exception("Shell_NotifyIcon 添加失败");
-
+            _wmTaskbarCreated = RegisterWindowMessageW("TaskbarCreated");
             RegisterHotKey(_trayWnd, 1, 0x0002 | 0x0008 /*CTRL|ALT*/, 0x31);
             RegisterHotKey(_trayWnd, 2, 0x0002 | 0x0008, 0x32);
             RegisterHotKey(_trayWnd, 3, 0x0002 | 0x0008, 0x33);
 
-            // Win11 默认把新图标收进溢出浮窗：按宿主窗口句柄找到该图标的设置项，提升为常驻可见
-            PromoteTrayIcon();
+            if (!TryAddTrayIcon())
+                RetryAddTrayIconAsync();
         }
         catch (Exception ex)
         {
             _trayError = ex.Message;
+        }
+    }
+
+    bool TryAddTrayIcon()
+    {
+        if (_trayWnd == IntPtr.Zero || _hIcon == IntPtr.Zero) return false;
+        var n = BuildNid(_hIcon, "ProArt Studiobook 16 性能控制台");
+        if (!Shell_NotifyIconW(0 /*NIM_ADD*/, ref n))
+        {
+            _trayError = "Shell_NotifyIcon 添加失败";
+            return false;
+        }
+        _trayAdded = true;
+        _trayError = null;
+        _lastTip = null;
+        PromoteTrayIcon();
+        return true;
+    }
+
+    async void RetryAddTrayIconAsync()
+    {
+        int[] delays = { 500, 1500, 3000, 5000 };
+        foreach (int ms in delays)
+        {
+            await System.Threading.Tasks.Task.Delay(ms);
+            if (_reallyExit || _trayAdded || _trayWnd == IntPtr.Zero) return;
+            if (TryAddTrayIcon()) return;
         }
     }
 
@@ -512,9 +851,10 @@ public sealed partial class MainWindow : Window
 
     void TraySetTip(string tip)
     {
+        if (!_trayAdded) return;
         try
         {
-            if (tip != null && tip.Length > 62) tip = tip.Substring(0, 62);
+            if (tip != null && tip.Length > 120) tip = tip.Substring(0, 120);
             if (tip == _lastTip) return;
             _lastTip = tip;
             var n = BuildNid(_hIcon, tip);
@@ -538,6 +878,12 @@ public sealed partial class MainWindow : Window
 
     IntPtr WndProc(IntPtr hWnd, uint msg, IntPtr wParam, IntPtr lParam)
     {
+        if (_wmTaskbarCreated != 0 && msg == _wmTaskbarCreated)
+        {
+            _trayAdded = false;
+            _ui.TryEnqueue(() => TryAddTrayIcon());
+            return IntPtr.Zero;
+        }
         if (msg == WM_HOTKEY)
         {
             int id = (int)(long)wParam;
@@ -614,7 +960,7 @@ public sealed partial class MainWindow : Window
         public uint uFlags;
         public uint uCallbackMessage;
         public IntPtr hIcon;
-        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 64)] public string szTip;
+        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 128)] public string szTip;
         public uint dwState;
         public uint dwStateMask;
         [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 256)] public string szInfo;
@@ -676,4 +1022,6 @@ public sealed partial class MainWindow : Window
     [DllImport("user32.dll")] static extern uint GetDpiForWindow(IntPtr hwnd);
     [DllImport("user32.dll")] static extern IntPtr MonitorFromWindow(IntPtr hwnd, uint flags);
     [DllImport("user32.dll")] static extern bool GetMonitorInfo(IntPtr hMonitor, ref MONITORINFO lpmi);
+    [DllImport("user32.dll")] static extern bool ShowWindowAsync(IntPtr h, int n);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern uint RegisterWindowMessageW(string lpString);
 }

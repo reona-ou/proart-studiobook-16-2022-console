@@ -41,6 +41,7 @@ public partial class App : Microsoft.UI.Xaml.Application
 
         try { SetCurrentProcessExplicitAppUserModelID("ProArtConsole.Performance"); } catch { }
         Config.Load();
+        if (Autostart.Enabled()) Autostart.SyncCommand();
         _showSignal = new EventWaitHandle(false, EventResetMode.AutoReset, @"Local\ProArtConsole.Show");
         _mutex = new Mutex(true, @"Local\ProArtConsole.Instance", out bool owner);
 
@@ -52,7 +53,16 @@ public partial class App : Microsoft.UI.Xaml.Application
             return;
         }
 
-        try { Root = new MainWindow(); Root.Activate(); }
+        var ca = Environment.GetCommandLineArgs();
+        bool startInTray = Array.Exists(ca, a =>
+            string.Equals(a, "--tray", StringComparison.OrdinalIgnoreCase) ||
+            string.Equals(a, "--minimized", StringComparison.OrdinalIgnoreCase));
+
+        try
+        {
+            Root = new MainWindow(startInTray);
+            if (!startInTray) Root.Activate();
+        }
         catch (System.Exception e) { Log("launch: " + Dump(e)); throw; }
 
         new Thread(() =>

@@ -484,6 +484,13 @@ internal static class Autostart
     const string KEY = @"Software\Microsoft\Windows\CurrentVersion\Run";
     const string NAME = "ProArtConsole";
 
+    static string ExpectedCommand()
+    {
+        string exe = Process.GetCurrentProcess().MainModule?.FileName
+            ?? System.IO.Path.Combine(AppContext.BaseDirectory, "ProArtConsole.exe");
+        return $"\"{exe}\" --tray";
+    }
+
     public static bool Enabled()
     {
         using var k = Registry.CurrentUser.OpenSubKey(KEY);
@@ -493,7 +500,21 @@ internal static class Autostart
     public static void Set(bool on)
     {
         using var k = Registry.CurrentUser.CreateSubKey(KEY);
-        if (on) k.SetValue(NAME, "\"" + Process.GetCurrentProcess().MainModule.FileName + "\"");
+        if (on) k.SetValue(NAME, ExpectedCommand());
         else k.DeleteValue(NAME, false);
+    }
+
+    // 旧版或迁移路径的开机项不带 --tray，启用状态启动时自动补齐参数
+    public static void SyncCommand()
+    {
+        try
+        {
+            using var k = Registry.CurrentUser.OpenSubKey(KEY, true);
+            if (k?.GetValue(NAME) is not string cur) return;
+            string expected = ExpectedCommand();
+            if (!string.Equals(cur, expected, StringComparison.OrdinalIgnoreCase))
+                k.SetValue(NAME, expected);
+        }
+        catch { }
     }
 }

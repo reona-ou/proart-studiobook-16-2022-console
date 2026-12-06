@@ -12,7 +12,9 @@
     <Nullable>disable</Nullable>
     <ImplicitUsings>disable</ImplicitUsings>
     <AssemblyName>ProArtConsole</AssemblyName>
-    <Version>1.1.1</Version>
+    <Version>1.2.0</Version>
+    <DebugType Condition="'$(Configuration)' == 'Release'">none</DebugType>
+    <DebugSymbols Condition="'$(Configuration)' == 'Release'">false</DebugSymbols>
     <LangVersion>latest</LangVersion>
     <NoWarn>CA1416;WFAC010</NoWarn>
   </PropertyGroup>

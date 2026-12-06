@@ -134,7 +134,9 @@ internal static class Hardware
 
         try
         {
-            var adapters = Devices(DISPLAY_CLASS).Where(a => a.desc.Length > 0).ToList();
+            var adapters = Devices(DISPLAY_CLASS).Where(a => a.desc.Length > 0)
+                .OrderByDescending(a => a.hwid.StartsWith("PCI\\", StringComparison.OrdinalIgnoreCase))
+                .ToList();
             Gpus = string.Join(" + ", adapters.Select(a => a.desc));
             foreach (var a in adapters)
             {
